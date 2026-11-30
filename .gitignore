@@ -39,6 +39,10 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# ─── Claude Code ──────────────────────────────────────────────
+.claude/dev-server.log
+.claude/settings.local.json
+
 # ─── Editors / IDEs ───────────────────────────────────────────
 .vscode/
 .idea/

@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"$(cygpath -w \"$CLAUDE_PROJECT_DIR\")\\.claude\\start-dev.ps1\"",
+            "timeout": 60,
+            "statusMessage": "Starting dev server..."
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"$(cygpath -w \"$CLAUDE_PROJECT_DIR\")\\.claude\\stop-dev.ps1\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
