@@ -272,6 +272,120 @@ Designing an agent team is ordinary system design with unusual components:
    before trusting that?
 6. Where do the cafeteria's business rules live, and why not inside the reviewer's prompt?
 
+## Answer key
+
+> Answer the questions yourself first, then open each answer to check. Written 2026-12-07 after the
+> first attempt. That attempt got the conclusions right and often skipped the *why* or the *how*,
+> and the why and how are what end up in the agent files.
+
+<details><summary><b>1.</b> 50 skills cheap vs 50 agents expensive</summary>
+
+**At rest, both are cheap.** Only each skill's or agent's `name` + `description` is always in
+context. Agents are **not** "all invoked": an agent nobody delegates to costs about as much as an
+unused skill.
+
+**In use, they differ:**
+
+| | Using a **skill** | Using an **agent** |
+|---|---|---|
+| Where it runs | Its instructions load into the conversation already running | A **new, separate Claude** starts with an empty context |
+| What it knows | Everything already in the conversation | Nothing. It starts cold and must re-read files, docs and rules |
+| Token cost | The `SKILL.md` text, loaded once | A whole extra session's worth of tokens, every time it runs |
+| What comes back | N/A (same conversation) | Only a summary report, so detail can be lost |
+
+**Remember:** *a skill adds instructions to an existing worker; an agent hires a new worker who
+has to learn the job from scratch.* That's why stack knowledge (DB, FastAPI, React) is written as
+skills loaded by one developer agent, not as a team of specialist agents.
+
+**Follow-up:** so why is the reviewer still an agent? Because starting cold gives it **fresh eyes**:
+it sees only the story, the rules and the diff, not the developer's reasoning. Isolation is a cost
+for the developer but the whole point for the reviewer.
+</details>
+
+<details><summary><b>2.</b> Reviewer with no <code>tools:</code> line</summary>
+
+**What it can do:** with no `tools:` line it inherits **every** tool: Edit, Write, Bash, and
+so on.
+
+**Why that's a problem:**
+1. **It breaks the review loop.** If the reviewer fixes code itself, that change goes into the PR
+   unreviewed, and the reviewer ends up approving its own work.
+2. **Bash is broader than editing.** With Bash it could also commit and push. Permission rules in
+   `settings.json` are per command, not per agent, so they can't tell the reviewer from the
+   developer. (Our rules allow `git push origin feature/*` without a prompt.)
+3. **Instructions are advice; the harness enforces.** "You are read-only" in the prompt works
+   *usually*. `tools: Read, Grep, Glob` makes editing *impossible*.
+
+**Rule:** give each agent only the tools its role needs, and list them explicitly. For the
+reviewer, decide whether it needs Bash (for `git diff` and the log) at all, since Bash also brings
+back the ability to commit.
+</details>
+
+<details><summary><b>3.</b> When <code>disable-model-invocation: true</code></summary>
+
+**The rule (§2.3):** use it when the skill has **side effects you want to trigger deliberately**.
+For pure knowledge, leave the default so Claude can load it on its own.
+
+The test is **what the skill does**, not who assigns the work. `/implement-story` creates a
+branch, writes code, commits, pushes and opens a PR, so it should **always** have the flag.
+Without it, Claude might read "story 002 looks ready" as a request to run the pipeline, and you'd
+get a PR you never asked for.
+
+| Skill | Side effects? | Flag |
+|---|---|---|
+| `/implement-story` | Yes: branch, commits, push, PR | `true` |
+| `/refine-story` | Writes a story file; you start it deliberately | `true` |
+| `db-migrations` (future) | No, knowledge only | default. Putting the flag on it would be a mistake, because Claude couldn't load it while writing a migration |
+</details>
+
+<details><summary><b>4.</b> Refinement: skill or agent?</summary>
+
+**Skill.** An agent runs isolated until it returns its final report, so it **can't ask you
+questions mid-task**. A skill runs in the main conversation, where you are, so it can ask, wait
+for your answer and continue.
+
+Second reason: refinement usually follows a discussion of the feature. A skill can use that
+conversation. An agent would start cold and lose it.
+</details>
+
+<details><summary><b>5.</b> Developer says "all AC verified": what does the orchestrator do?</summary>
+
+**Principle:** a subagent sends back only a summary, and "verified" is a **claim, not evidence**.
+Don't trust it.
+
+**Mechanism (the part that matters):**
+1. **Re-run the checks that cost little and give a definite result.** For story 001, call
+   `GET /venues` and compare against 2/5, 6/6, 3/6, 0/0, then count the SELECTs in
+   `.claude/dev-server.log`.
+2. **Check the work exists.** Is it on the right branch? Are there commits? Does
+   `git diff main...` touch only the files in the story's Scope section?
+3. **Send it to the reviewer** for an independent check.
+4. **Require evidence in the report by design.** The developer agent's output contract asks for the
+   actual output for each acceptance criterion (the JSON, the log lines), not a ✓. Then the
+   orchestrator compares real output instead of trusting a summary.
+
+Point 4 is a design decision for the `senior-developer` agent itself.
+</details>
+
+<details><summary><b>6.</b> Where business rules live, and why not in the reviewer's prompt</summary>
+
+**Where:** `docs/BUSINESS_RULES.md`, in the repo.
+
+**Why not in the reviewer's prompt:**
+1. **Every agent needs them.** The developer needs the rules *before* coding, not only the
+   reviewer after it. Rules kept in the reviewer alone would let the developer break R3 and get
+   caught later.
+2. **One source of truth.** Copies in several prompts drift apart. The first time a rule changed,
+   one copy would be updated and the other forgotten.
+3. **Agents stay generic and reusable.** "Check against the project's `BUSINESS_RULES.md`" works
+   in any project, so the reviewer can later move to `~/.claude/agents/`. Put cafeteria rules in
+   the prompt and it becomes a cafeteria-only reviewer.
+4. **Agents can't see Claude's memory.** The rules lived in Claude's notes until 2026-12-07.
+   Agents read the repo, so the rules had to move into it.
+
+**Rule:** *generic behaviour in agents, project knowledge in repo files.*
+</details>
+
 ## Notes
 
 <!-- George's notes -->
