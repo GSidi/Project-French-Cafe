@@ -1,0 +1,115 @@
+# Business Rules & Engineering Conventions
+
+> **Purpose:** The rules every change must respect. The `reviewer` agent checks each PR against
+> this file, and the `senior-developer` agent reads it before coding.
+>
+> **Scope:** Rules only, with a one-line *why* for each. The detail lives in other files:
+> schema in `DATA_MODEL.md`, product reasoning in `PROJECT_BRIEF.md`, migration commands in
+> `backend/ALEMBIC_COOKBOOK.md`, and ORM concepts in `BACKEND_ARCHITECTURE.md`.
+>
+> **Settled decisions are not up for debate inside a story.** To change one, raise it with George
+> as a separate decision and update this file in the same change.
+>
+> **Last updated:** 2026-12-07 (draft)
+
+---
+
+## 1. Domain rules
+
+- **R1. The server is the single source of truth for table status.** Clients never decide that a
+  table is free or occupied. They ask, and the server answers. *(PROJECT_BRIEF §5)*
+- **R2. Status changes use an atomic compare-and-set.** A change is a conditional update:
+  `UPDATE tables SET status = :new WHERE id = :id AND status = :expected`.
+  If one row is affected, the request won. If zero rows are affected, it lost: return a graceful
+  "already taken / already changed" response, never a 500. Never read the status first and then
+  update it in a separate step, because that is a race condition.
+- **R3. `tables.status` and `status_events` are written together, in the same transaction.**
+  `tables.status` is a deliberate copy (denormalisation) of the latest `status_events` row. It
+  exists so that R2 is possible, because you cannot compare-and-set against an append-only log.
+  Never write one without the other. If the CAS loses, write no event.
+- **R4. v1 statuses are only `FREE` ⇄ `OCCUPIED`, toggled manually by staff**
+  (`status_source = STAFF_MANUAL`). `CLEARING` and POS-driven status are future work. Do not
+  add them unless a story asks for them.
+- **R5. Customers are anonymous in v1.** There is no `CUSTOMER` role and `claims` has no
+  `user_id`. The "Book" button is a stub: it logs a `Claim` and holds nothing.
+- **R6. Soft state, not deletes.** Venues and tables are deactivated with `is_active = false` and
+  never hard-deleted. **Every customer-facing read filters on `is_active`** for both venues and
+  tables. When counting tables per venue, put `tables.is_active` in the join's `ON` clause, not in
+  the `WHERE`, so that venues with zero tables still appear.
+- **R7. Stale venue-list counts are acceptable.** The list is refetched when it is opened or
+  focused, with no push updates. This tolerance applies **only to reads**. It never relaxes R2 or
+  R3: write correctness is not a performance trade-off.
+
+## 2. Data model rules
+
+- **D1. All ORM models live in `backend/app/models.py`.** This is deliberate, because it avoids
+  circular imports in Alembic.
+- **D2. Roles are an enum on `users` (`ADMIN`, `STAFF`), not a lookup table.** Roles are code, not
+  data. `role` is global and does not vary per venue.
+- **D3. Every table has a surrogate `id`** (`BIGINT GENERATED ALWAYS AS IDENTITY`), including
+  `staff_assignments`, even though `(user_id, venue_id)` is unique. The reason is that every
+  route and ORM model then looks the same.
+- **D4. Unique constraints are named `unique_<table>_<columns>`.** The prefixes `uniq_` and `uq_`
+  are no longer used.
+- **D5. Do not add an index that an existing index already covers by its leading columns.** For
+  example, `(venue_id, label)` already serves `WHERE venue_id = ?`.
+- **D6. Any schema change updates `DATA_MODEL.md` in the same change.**
+- **D7. Foreign keys are strings** (`"venues.id"`). A bare `venues.id` would import the `app/venues/`
+  package instead.
+- **D8. `server_default` is raw SQL text** (`"true"`, `"2"`, `func.now()`), never a Python int or bool.
+
+## 3. Enum rules (Postgres + SQLAlchemy traps)
+
+- **E1. Member name == value, in uppercase** (`FREE = "FREE"`). SQLAlchemy stores `.name`, not
+  `.value`, so a mismatch silently writes the wrong string.
+- **E2. Always pass `name=` to `SQLEnum`** with the snake_case type name (`name="table_status"`).
+  Without it, Postgres derives the name from the class.
+- **E3. Compare against the enum member, never a string literal**: `TableStatus.FREE`, not `"FREE"`.
+- **E4. Autogenerate tracks tables and columns, never types.** It follows that every migration
+  that touches an enum must be fixed by hand:
+  - **New enum:** in `downgrade()`, add `sa.Enum(name="<type>").drop(op.get_bind())` *after*
+    `drop_table`.
+  - **Reusing an existing enum in a new migration:** use
+    `postgresql.ENUM(..., name="<type>", create_type=False)`, or the migration fails with
+    "type already exists".
+  - **Adding a value:** write `ALTER TYPE ... ADD VALUE` by hand, because autogenerate does not
+    detect value changes.
+
+## 4. Migration rules
+
+- **M1. Run Alembic from `backend/`** (`prepend_sys_path = .` resolves against the cwd).
+- **M2. Read every autogenerated migration, then render it before applying it:**
+  `alembic upgrade <prev>:head --sql`. See the checklist in `backend/ALEMBIC_COOKBOOK.md`.
+- **M3. Every migration you keep must round-trip** (`downgrade -1` and then `upgrade head`, clean).
+- **M4. Migrations never import app models.** A migration is a frozen snapshot, so enum values are
+  written out inline.
+- **M5. `alembic.ini`'s `sqlalchemy.url` stays a placeholder.** `env.py` supplies the real URL from
+  `settings`.
+
+## 5. Backend code rules
+
+- **B1. Route handlers are plain `def`, not `async def`.** The database driver is synchronous,
+  and a blocking call inside `async def` freezes the event loop for every request.
+- **B2. One `Session` per request, through the dependency, always closed.** Sessions are not
+  thread-safe and give each request its own transaction. A leaked session exhausts the pool.
+- **B3. Feature code lives in `app/<feature>/{router,schemas,service}.py`.** Routers stay thin.
+  Queries and business logic go in `service.py`.
+- **B4. List endpoints use one query, not one-plus-N.** Aggregate with `JOIN` + `GROUP BY`, and
+  select columns, not whole ORM objects, when you only need a summary.
+- **B5. Computed values (counts, etc.) belong to the query or the schema, not the ORM model.**
+  `Venue` has no `free_tables` attribute.
+- **B6. `flush()` is not `commit()`.** Flush sends SQL inside the open transaction. Commit ends the
+  transaction. A write path commits once, at the end, after every write in it has succeeded (see R3).
+- **B7. Config:** `.env` holds the four `POSTGRES_*` parts. `settings.database_url` is a
+  computed, lowercase property. Never add a stored `DATABASE_URL`.
+
+## 6. Working rules for agents
+
+- **A1. Do not start or stop the dev server or the database.** Hooks manage them (see
+  `CLAUDE.md`). The server reloads when you save. SQL output appears in `.claude/dev-server.log`.
+- **A2. Seed data is the test fixture:** `python -m scripts.seed` from `backend/` (it can be run
+  again safely). It creates 4 venues and 18 tables. **Free/total: Bricks 2/5, Grasshopper 6/6,
+  Maya 3/6, Buddies 0/0.** Buddies has zero tables, and Bricks T5 is an inactive FREE table.
+- **A3. Stay inside the story's Scope section.** If something out of scope needs changing, record
+  it in the story's Log. Do not change it.
+- **A4. Work on a `feature/*` or `fix/*` branch. Never commit to `main`, and never merge.**
